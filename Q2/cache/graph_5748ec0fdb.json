@@ -14,6 +14,7 @@
     "drop_trips_with_bad_times": true
   },
   "config_hash": "5748ec0fdb",
+  "build_version": 2,
   "gtfs_zip": "intalink_1794560242.zip",
   "n_nodes": 20250,
   "n_nodes_by_kind": {
@@ -37,7 +38,8 @@
     "trips_in": 134,
     "trips_out": 134,
     "dropped": [],
-    "trips_outside_window": 0
+    "trips_outside_window": 0,
+    "stops_bad_coords": []
   },
   "build_seconds": 0.09
 }
