@@ -1,0 +1,43 @@
+{
+  "config": {
+    "route_ids": [
+      "ARHE:302",
+      "SULV:84"
+    ],
+    "service_date": "20261123",
+    "window_start_s": null,
+    "window_end_s": null,
+    "min_transfer_s": 120,
+    "walk_speed_mps": 1.2,
+    "walk_detour_factor": 1.3,
+    "walk_max_dist_m": 250.0,
+    "drop_trips_with_bad_times": true
+  },
+  "config_hash": "5748ec0fdb",
+  "gtfs_zip": "intalink_1794560242.zip",
+  "n_nodes": 20250,
+  "n_nodes_by_kind": {
+    "A": 6796,
+    "D": 6796,
+    "W": 6658
+  },
+  "n_edges": 46989,
+  "n_edges_by_type": {
+    "ride": 6662,
+    "dwell": 6662,
+    "wait": 6412,
+    "board": 6662,
+    "transfer": 20591
+  },
+  "n_trips": 134,
+  "n_calls": 6796,
+  "n_stops": 250,
+  "n_walk_pairs": 570,
+  "clean_report": {
+    "trips_in": 134,
+    "trips_out": 134,
+    "dropped": [],
+    "trips_outside_window": 0
+  },
+  "build_seconds": 0.09
+}

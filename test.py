@@ -1,7 +1,8 @@
 import sys
+
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
 
 print("Python environment is working!")
 print(f"Python version: {sys.version}")

@@ -1,0 +1,283 @@
+{
+  "config": {
+    "route_ids": [],
+    "service_date": "20261123",
+    "window_start_s": null,
+    "window_end_s": null,
+    "min_transfer_s": 120,
+    "walk_speed_mps": 1.2,
+    "walk_detour_factor": 1.3,
+    "walk_max_dist_m": 250.0,
+    "drop_trips_with_bad_times": true
+  },
+  "config_hash": "73d6461d0b",
+  "build_version": 2,
+  "gtfs_zip": "intalink_1794560242.zip",
+  "n_nodes": 743217,
+  "n_nodes_by_kind": {
+    "A": 251586,
+    "D": 251586,
+    "W": 240045
+  },
+  "n_edges": 1864354,
+  "n_edges_by_type": {
+    "ride": 245385,
+    "dwell": 245385,
+    "wait": 232741,
+    "board": 245385,
+    "transfer": 895458
+  },
+  "n_trips": 6201,
+  "n_calls": 251586,
+  "n_stops": 7338,
+  "n_walk_pairs": 18862,
+  "clean_report": {
+    "trips_in": 6260,
+    "trips_out": 6201,
+    "dropped": [
+      {
+        "trip_id": "ALNO:217:19229-1-1350",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "ALNO:217:19229-1-1552",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "ALNO:279:269-35-32501",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "ALNO:279:269-35-33136",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "ALNO:279:269-35-33137",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "ALNO:279:269-35-33138",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "ALNO:279:269-35-33139",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "ALNO:279:269-35-33140",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "ALNO:279:269-35-33141",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "ALNO:279:269-35-33142",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "ALNO:279:269-35-33143",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "ARBB:321:456-71-30650",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "ARBB:757:13391-42-29735",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "ARBB:757:13391-42-30329",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "ARBB:757:13391-42-30330",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "ARBB:757:13391-42-30401",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "ARBB:757:13391-42-30402",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "ARBB:757:13391-42-30521",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "ARHE:101:18070-8-28040",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "ARHE:301:18072-8-29987",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "ARHE:301:18072-8-29992",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "ARHE:510:14341-63-28950",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "ARHE:510:14341-63-29121",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "ARHE:724:14340-41-21497",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "ARHE:724:14340-41-21750",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "ARHE:724:14340-41-21751",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "ARHE:724:14340-41-21758",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "ARHE:724:14340-41-21759",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "FHDO:RA3:18554-5-21755",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "MTLN:107:186-29-28037",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "MTLN:107:186-29-28341",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "MTLN:107:186-29-28342",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "MTLN:107:186-29-28562",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "MTLN:107:186-29-28563",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "MTLN:107:186-29-28564",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "MTLN:142:18348-4-1246",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "MTLN:142:18348-4-1466",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "MTLN:258:19081-1-24320",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "MTLN:258:19081-1-25381",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "MTLN:313:19346-1-26635",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "MTLN:313:19346-1-27122",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "MTLN:324:17848-7-199",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "MTLN:324:17848-7-200",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "MTLN:324:17848-7-51",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "MTLN:331:13392-18-25215",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "MTLN:331:13392-18-25293",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "MTLN:491:16244-13-25366",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "MTLN:491:16244-13-25367",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "MTLN:491:16244-13-25389",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "MTLN:491:16244-13-25390",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "NXAP:737:19287-2-30",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "RRTR:501:2632-29-11763",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "SULV:306:15252-46-942",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "SULV:306:15252-46-943",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "UNIB:292:19280-1-133",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "UNIB:292:19280-1-68",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "UNIB:298:18997-3-26063",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "UNIB:298:18997-3-26095",
+        "reason": "bad times"
+      },
+      {
+        "trip_id": "UNIB:602:1160-103-1549",
+        "reason": "bad times"
+      }
+    ],
+    "trips_outside_window": 0,
+    "stops_bad_coords": [
+      "490000009E1",
+      "490001040N",
+      "490006456"
+    ]
+  },
+  "build_seconds": 0.3
+}
