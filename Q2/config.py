@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -18,25 +18,20 @@ GTFS_ZIP = DATA_DIR / "intalink_1794560242.zip"
 
 @dataclass(frozen=True)
 class Config:
-    # --- scoping -------------------------------------------------------
-    # Empty tuple = all routes.
-    route_ids: tuple[str, ...] = ()#"ARHE:302", "SULV:84")
-    # One real date (YYYYMMDD), resolved via calendar.txt + calendar_dates.txt.
-    # NOTE: calendar.txt in this feed has all weekday flags = 0, so service
-    # comes from calendar_dates.txt. Monday 2026-11-23.
+    # Routes to include, e.g. ("ARHE:302", "SULV:84"). Empty tuple = whole feed.
+    route_ids: tuple[str, ...] = ()
+    # One real date (YYYYMMDD). calendar.txt has every weekday flag = 0 in this
+    # feed, so service comes from calendar_dates.txt. Monday 2026-11-23.
     service_date: str = "20261123"
-    # Optional time window in seconds since midnight (None = whole day).
-    window_start_s: int | None = None
-    window_end_s: int | None = None
 
-    # --- transfer / walking model -------------------------------------
+    # Transfer / walking model
     min_transfer_s: int = 120        # min time between alighting and boarding
     walk_speed_mps: float = 1.2
     walk_detour_factor: float = 1.3  # crow-fly distance multiplier
     walk_max_dist_m: float = 250.0   # crow-fly threshold for walking transfers
 
-    # --- cleaning ------------------------------------------------------
-    drop_trips_with_bad_times: bool = True  # null or >= 24:00:00 -> drop whole trip
+    # Trips with a null or >= 24:00:00 time: drop them (True) or raise (False).
+    drop_trips_with_bad_times: bool = True
 
     def config_hash(self) -> str:
         blob = json.dumps(asdict(self), sort_keys=True, default=str)

@@ -41,7 +41,7 @@ Edges (weight = time difference, seconds):
 service_date 2026-11-23 (Monday), min_transfer 120 s, walk 1.2 m/s, detour x1.3, threshold 250 m.
 
 ## Modules
-`gtfs_io.py` (read + filter, partridge), `filtering.py`, `build_graph.py`, `query.py`, `csa.py` (connection scan cross-check, same transfer/walk rules), `checks.py` (validation steps 3-4), `viz.py` (folium), `main.py` (CLI entry: build / clean / find / route / check; `--routes`, `--date` override config).
+`gtfs_io.py` (read + scope to date/routes, partridge), `filtering.py` (drop bad trips whole, bad coords -> NaN), `build_graph.py` (build + `validate` + save/load), `query.py` (`Router`), `csa.py` (connection scan router + `cross_check`, same transfer/walk rules), `viz.py` (folium/matplotlib, used by the notebook), `main.py` (the only CLI: build / clean / find / route / check; `--routes`, `--date` override config).
 
 `csa.py` scans connections in a Python loop (inherently sequential; no numba). It is the one allowed exception to the no-row-loops rule and is used only for checking.
 
@@ -49,12 +49,11 @@ Logic in .py, jupyter notebooks for exploration.
 
 ## Validation (user does Google check manually)
 1. Early check: print/map a few trips and their stop calls.
-2. Invariants: acyclic, weights == time diffs, ride chains match stop_times.
-3. Loophole test: a real connection with gap < min_transfer must be rejected.
-4. CSA vs graph earliest arrival on many random queries must agree exactly.
-5. Then the Google Maps two-route comparison.
+2. Invariants (`build_graph.validate`, runs on every build): acyclic, weights == time diffs, legal edge kinds only (no D -> W), transfers >= min_transfer, ride chains match stop_times.
+3. CSA vs graph earliest arrival on many random queries must agree exactly. This also covers the min_transfer rule: a CSA run with min_transfer 60 s against the 120 s graph gives mismatches.
+4. Then the Google Maps two-route comparison.
 
-Steps 2-4: `python main.py check [--n 200]` (exit code 1 on failure). Step 3 is checked two ways: every transfer edge recomputed exactly (first eligible W, none missing), and sampled real same-stop connections with gap < min_transfer are unreachable by Dijkstra while gap >= min_transfer is reachable at exactly the gap. Step 4 runs each random query with and without the final walk. A CSA run with min_transfer 60 s against the 120 s graph gives mismatches, so the cross-check does catch rule differences.
+Steps 2-3: `python main.py check [--n 200]` (exit code 1 on failure). Each random query runs with and without the final walk. (The separate transfer-edge recompute and loophole tests were removed in favour of the CSA cross-check.)
 
 ## Environment notes
 

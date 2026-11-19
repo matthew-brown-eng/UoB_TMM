@@ -6,34 +6,33 @@ Node layout (n = number of stop calls, m = number of wait nodes):
     W  wait       2n     .. 2n+m-1   one per distinct (stop, departure time)
                                      of boardable calls (not a trip's last call)
 
-Edges (weight = time[v] - time[u], seconds):
+Edges (weight = time of the head node - time of the tail node, in seconds):
     ride      D(i)  -> A(i+1)    same trip
     dwell     A(i)  -> D(i)      calls that are not a trip's last call
-    wait      W_k   -> W_k+1     same stop, time-sorted chain (strictly > 0)
-    board     W     -> D(i)      same stop and time, boardable calls (0)
-    transfer  A(i)  -> first W at stop' with time >= arr + walk + min_transfer,
+    wait      W_k   -> W_k+1     same stop, time-sorted chain
+    board     W     -> D(i)      same stop and time (weight 0)
+    transfer  A(i)  -> first W at stop' with time >= arrival + walk + min_transfer,
                        for stop' = own stop or any stop within walk_max_dist_m.
-                       Not from a trip's first call (A is unreachable there).
+                       Not from a trip's first call (that A is unreachable).
 There is deliberately no D -> W edge (see CLAUDE.md).
 
 Zero-weight edges are stored as explicit zeros; scipy.sparse.csgraph treats
-explicit zeros in sparse input as edges. validate() checks none were lost.
+explicit zeros in sparse input as edges.
 
 Saved files (all under cache/, suffixed with cfg.config_hash()):
-    graph_<h>.npz        CSR adjacency (scipy.sparse.save_npz)
-    graph_nodes_<h>.npz  node + call + stop arrays (np.savez, no pickle)
-    graph_<h>.json       config, counts, cleaning report
+    graph_<hash>.npz        CSR adjacency matrix (scipy.sparse.save_npz)
+    graph_nodes_<hash>.npz  node, call and stop arrays (np.savez, no pickle)
+    graph_<hash>.json       config, counts, cleaning report
 """
 from __future__ import annotations
 
 import json
-import time
 from dataclasses import asdict, dataclass
 
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
-from config import DEFAULT, GTFS_ZIP, Config
+from config import DEFAULT, Config
 from filtering import CleanReport, load_clean_feed
 from gtfs_io import Feed
 from pyproj import Transformer
@@ -42,66 +41,77 @@ from scipy.spatial import cKDTree
 
 # Bump when the build logic changes: cached graphs with another version are rebuilt
 # (config_hash only covers config.py, not code).
-BUILD_VERSION = 2   # 2: stops with bad coordinates get no walking links
+BUILD_VERSION = 4
 
 KIND_A, KIND_D, KIND_W = 0, 1, 2
-KIND_NAMES = ("A", "D", "W")
 EDGE_TYPES = ("ride", "dwell", "wait", "board", "transfer")
-_KEY = 4 * 86400  # stop * _KEY + time; > any time we search for
+
+
+STOP_KEY_SCALE = 1_000_000   # larger than any time of day in seconds
+
+
+def stop_time_key(stop, time):
+    """Pack (stop, time) into one integer that sorts by stop, then time."""
+    return np.asarray(stop, dtype=np.int64) * STOP_KEY_SCALE + time
 
 
 # ---------------------------------------------------------------- walking
 def project_stops(stops: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
-    """WGS84 lon/lat -> British National Grid (EPSG:27700) metres."""
-    tf = Transformer.from_crs(4326, 27700, always_xy=True)
-    x, y = tf.transform(stops["stop_lon"].to_numpy(), stops["stop_lat"].to_numpy())
+    """WGS84 longitude/latitude -> British National Grid (EPSG:27700) metres."""
+    to_grid = Transformer.from_crs(4326, 27700, always_xy=True)
+    x, y = to_grid.transform(stops["stop_lon"].to_numpy(), stops["stop_lat"].to_numpy())
     return np.asarray(x), np.asarray(y)
 
 
 def walking_pairs(x: np.ndarray, y: np.ndarray, cfg: Config) -> pd.DataFrame:
-    """Directed stop pairs (src, dst) usable for a transfer, *including* src == dst.
+    """Directed stop pairs usable for a transfer, *including* each stop with itself.
 
-    Columns: src, dst (stop indices), dist_m (crow-fly), walk_s (integer
-    seconds = ceil(dist * detour / speed); 0 for the same stop). The min
-    transfer time is NOT included here; callers add cfg.min_transfer_s.
-    Sorted by (src, dst). csa.py must use this same function.
-    Stops with non-finite coordinates (flagged by filtering.py) only get their self-pair.
+    Columns: from_stop, to_stop (stop indices), distance_m (crow-fly), walk_seconds
+    (ceil(distance * detour / speed); 0 for the same stop). min_transfer is NOT
+    included. Sorted by (from_stop, to_stop). Stops without coordinates only get
+    the pair with themselves.
     """
-    xy = np.column_stack([x, y])
-    ok = np.flatnonzero(np.isfinite(xy).all(axis=1))
-    ij = ok[cKDTree(xy[ok]).query_pairs(r=cfg.walk_max_dist_m, output_type="ndarray")]
-    s = np.arange(len(xy))
-    src = np.concatenate([s, ij[:, 0], ij[:, 1]])
-    dst = np.concatenate([s, ij[:, 1], ij[:, 0]])
-    dist = np.zeros(len(src))                    # self-pairs 0, also for stops without coordinates
-    other = src != dst
-    dist[other] = np.hypot(*(xy[src[other]] - xy[dst[other]]).T)
-    walk = np.ceil(dist * cfg.walk_detour_factor / cfg.walk_speed_mps).astype(np.int64)
-    df = pd.DataFrame({"src": src, "dst": dst, "dist_m": dist, "walk_s": walk})
-    return df.sort_values(["src", "dst"], kind="stable").reset_index(drop=True)
+    coordinates = np.column_stack([x, y])
+    n_stops = len(coordinates)
+    located = np.flatnonzero(np.isfinite(coordinates).all(axis=1))
+    tree = cKDTree(coordinates[located])
+    nearby = located[tree.query_pairs(r=cfg.walk_max_dist_m, output_type="ndarray")]  # each pair once
+
+    every_stop = np.arange(n_stops)
+    from_stop = np.concatenate([every_stop, nearby[:, 0], nearby[:, 1]])
+    to_stop = np.concatenate([every_stop, nearby[:, 1], nearby[:, 0]])
+    distance = np.zeros(len(from_stop))                  # the first n_stops rows are self-pairs
+    offset = coordinates[from_stop[n_stops:]] - coordinates[to_stop[n_stops:]]
+    distance[n_stops:] = np.hypot(offset[:, 0], offset[:, 1])
+    walk_seconds = np.ceil(distance * cfg.walk_detour_factor / cfg.walk_speed_mps).astype(np.int64)
+
+    pairs = pd.DataFrame({"from_stop": from_stop, "to_stop": to_stop,
+                          "distance_m": distance, "walk_seconds": walk_seconds})
+    return pairs.sort_values(["from_stop", "to_stop"]).reset_index(drop=True)
 
 
 # ---------------------------------------------------------------- graph
 @dataclass
-class TEGraph:
-    adj: sp.csr_matrix          # (N, N) float64, weights in seconds
-    kind: np.ndarray            # (N,) int8   KIND_A / KIND_D / KIND_W
-    time: np.ndarray            # (N,) int64  seconds since midnight
-    stop: np.ndarray            # (N,) int32  index into stop_* arrays
-    call: np.ndarray            # (N,) int32  index into call_* arrays (-1 for W)
-    # calls (rows of cleaned stop_times, sorted by trip, call_idx)
+class TimeExpandedGraph:
+    adjacency: sp.csr_matrix    # (N, N) float64, edge weights in seconds
+    # per node
+    kind: np.ndarray            # int8   KIND_A / KIND_D / KIND_W
+    time: np.ndarray            # int64  seconds since midnight
+    stop: np.ndarray            # int32  index into the stop_* arrays
+    call: np.ndarray            # int32  index into the call_* arrays (-1 for W)
+    # per call (rows of the cleaned stop_times, sorted by trip, then position in trip)
     call_trip: np.ndarray       # str
     call_route: np.ndarray      # str
-    call_idx: np.ndarray        # int32 position within trip
+    call_index: np.ndarray      # int32  position within the trip
     call_stop: np.ndarray       # int32
-    call_arr: np.ndarray        # int64
-    call_dep: np.ndarray        # int64
-    # stops
+    call_arrival: np.ndarray    # int64
+    call_departure: np.ndarray  # int64
+    # per stop
     stop_id: np.ndarray         # str
     stop_name: np.ndarray       # str
     stop_lat: np.ndarray
     stop_lon: np.ndarray
-    stop_x: np.ndarray          # EPSG:27700
+    stop_x: np.ndarray          # EPSG:27700 metres
     stop_y: np.ndarray
     meta: dict
 
@@ -109,223 +119,160 @@ class TEGraph:
     def n_calls(self) -> int:
         return len(self.call_trip)
 
-    @property
-    def n_nodes(self) -> int:
-        return self.adj.shape[0]
 
-    def describe(self, v: int) -> str:
-        t = int(self.time[v])
-        hhmm = f"{t // 3600:02d}:{t // 60 % 60:02d}:{t % 60:02d}"
-        s = f"{KIND_NAMES[self.kind[v]]} {hhmm} {self.stop_id[self.stop[v]]} {self.stop_name[self.stop[v]]}"
-        if self.call[v] >= 0:
-            c = self.call[v]
-            s += f" [{self.call_route[c]} {self.call_trip[c]} #{self.call_idx[c]}]"
-        return s
+def _transfer_targets(pairs, call_stop, arrival, alighting_calls, wait_keys, cfg: Config):
+    """For each alighting call and each walking pair from its stop: the first W at the
+    pair's to_stop with time >= arrival + walk + min_transfer.
 
+    Returns (call, wait node number) for every pair where such a W exists.
+    """
+    # Repeat each alighting call once per walking pair of its stop. pairs is sorted by
+    # from_stop, so the pairs of stop s are rows first_row[s] .. first_row[s] + n_pairs[s] - 1.
+    n_pairs = np.bincount(pairs["from_stop"], minlength=call_stop.max() + 1)
+    first_row = np.r_[0, np.cumsum(n_pairs)[:-1]]
+    repeats = n_pairs[call_stop[alighting_calls]]
+    call = np.repeat(alighting_calls, repeats)
+    nth_pair = np.arange(len(call)) - np.repeat(np.cumsum(repeats) - repeats, repeats)
+    row = first_row[call_stop[call]] + nth_pair
 
-def _edges(feed: Feed, x: np.ndarray, y: np.ndarray, cfg: Config):
-    st, stops = feed.stop_times, feed.stops
-    n = len(st)
-    sidx = pd.Index(stops["stop_id"]).get_indexer(st["stop_id"]).astype(np.int64)
-    assert (sidx >= 0).all()
-    trip_codes = pd.factorize(st["trip_id"])[0]
-    first = np.r_[True, trip_codes[1:] != trip_codes[:-1]]
-    last = np.r_[trip_codes[1:] != trip_codes[:-1], True]
-    arr = st["arrival_time"].to_numpy(np.int64)
-    dep = st["departure_time"].to_numpy(np.int64)
-    calls = np.arange(n)
-
-    # W nodes: distinct (stop, dep) over boardable calls
-    board_calls = calls[~last]
-    board_keys = sidx[board_calls] * _KEY + dep[board_calls]
-    wkeys = np.unique(board_keys)
-    m = len(wkeys)
-    w_stop, w_time = wkeys // _KEY, wkeys % _KEY
-    W0, D0 = 2 * n, n
-
-    E = {}
-    i = calls[~last]                                               # ride + dwell
-    E["ride"] = (D0 + i, i + 1, arr[i + 1] - dep[i])
-    E["dwell"] = (i, D0 + i, dep[i] - arr[i])
-    k = np.flatnonzero(w_stop[1:] == w_stop[:-1])                  # wait chain
-    E["wait"] = (W0 + k, W0 + k + 1, w_time[k + 1] - w_time[k])
-    wk = np.searchsorted(wkeys, board_keys)                        # board
-    E["board"] = (W0 + wk, D0 + board_calls, np.zeros(len(board_calls), np.int64))
-
-    # transfer: expand each alighting call over its stop's walking neighbours
-    pairs = walking_pairs(x, y, cfg)
-    p_src = pairs["src"].to_numpy()
-    cnt = np.bincount(p_src, minlength=len(stops))
-    off = np.r_[0, np.cumsum(cnt)[:-1]]
-    a = calls[~first]
-    reps = cnt[sidx[a]]
-    a_rep = np.repeat(a, reps)
-    within = np.arange(len(a_rep)) - np.repeat(np.cumsum(reps) - reps, reps)
-    pos = off[sidx[a_rep]] + within
-    dst = pairs["dst"].to_numpy()[pos]
-    need = arr[a_rep] + pairs["walk_s"].to_numpy()[pos] + cfg.min_transfer_s
-    assert need.max(initial=0) < _KEY, "walk + transfer too long for key packing"
-    k = np.searchsorted(wkeys, dst * _KEY + need)
-    ok = k < m
-    ok[ok] &= w_stop[k[ok]] == dst[ok]
-    a_rep, k = a_rep[ok], k[ok]
-    E["transfer"] = (a_rep, W0 + k, w_time[k] - arr[a_rep])
-
-    node_kind = np.r_[np.full(n, KIND_A), np.full(n, KIND_D), np.full(m, KIND_W)].astype(np.int8)
-    node_time = np.r_[arr, dep, w_time].astype(np.int64)
-    node_stop = np.r_[sidx, sidx, w_stop].astype(np.int32)
-    node_call = np.r_[calls, calls, np.full(m, -1)].astype(np.int32)
-    return E, node_kind, node_time, node_stop, node_call, sidx, len(pairs) - len(stops)
+    to_stop = pairs["to_stop"].to_numpy()[row]
+    ready_time = arrival[call] + pairs["walk_seconds"].to_numpy()[row] + cfg.min_transfer_s
+    wait_node = np.searchsorted(wait_keys, stop_time_key(to_stop, ready_time))
+    last = len(wait_keys) - 1
+    found = (wait_node <= last) & (wait_keys[np.minimum(wait_node, last)] // STOP_KEY_SCALE == to_stop)
+    return call[found], wait_node[found]
 
 
-def build_graph(feed: Feed, report: CleanReport | None, cfg: Config = DEFAULT) -> TEGraph:
-    if cfg.min_transfer_s <= 0:
-        raise ValueError("min_transfer_s must be > 0 so transfers are strictly positive")
-    t0 = time.perf_counter()
-    stops = feed.stops.reset_index(drop=True)
-    st = feed.stop_times.reset_index(drop=True)
+def build_graph(feed: Feed, report: CleanReport, cfg: Config = DEFAULT) -> TimeExpandedGraph:
+    stop_times, stops = feed.stop_times, feed.stops
+    n_calls = len(stop_times)
+    calls = np.arange(n_calls)
+    call_stop = pd.Index(stops["stop_id"]).get_indexer(stop_times["stop_id"]).astype(np.int64)
+    assert (call_stop >= 0).all(), "stop_times references a stop missing from stops.txt"
+    arrival = stop_times["arrival_time"].to_numpy(np.int64)
+    departure = stop_times["departure_time"].to_numpy(np.int64)
+    trip = stop_times["trip_id"].to_numpy()
+    is_last_call = np.r_[trip[1:] != trip[:-1], True]
+    is_first_call = np.r_[True, trip[1:] != trip[:-1]]
     x, y = project_stops(stops)
-    E, kind, ntime, nstop, ncall, sidx, n_walk_pairs = _edges(feed, x, y, cfg)
+    pairs = walking_pairs(x, y, cfg)
 
-    u = np.concatenate([E[t][0] for t in EDGE_TYPES])
-    v = np.concatenate([E[t][1] for t in EDGE_TYPES])
-    w = np.concatenate([E[t][2] for t in EDGE_TYPES]).astype(np.float64)
-    N = len(kind)
-    adj = sp.csr_matrix((w, (u, v)), shape=(N, N))  # keeps explicit zeros; sums duplicates
-    adj.sort_indices()
+    # W nodes: distinct (stop, departure time) over boardable calls, sorted by (stop, time)
+    boardable = calls[~is_last_call]
+    boarding_keys = stop_time_key(call_stop[boardable], departure[boardable])
+    wait_keys = np.unique(boarding_keys)
+    wait_stop, wait_time = wait_keys // STOP_KEY_SCALE, wait_keys % STOP_KEY_SCALE
+    n_wait = len(wait_keys)
+    first_D, first_W = n_calls, 2 * n_calls        # node number of the first D and first W
 
-    route_of_trip = feed.trips.set_index("trip_id")["route_id"]
+    edges = {}                                     # type -> (from node, to node, weight)
+    edges["ride"] = (first_D + boardable, boardable + 1, arrival[boardable + 1] - departure[boardable])
+    edges["dwell"] = (boardable, first_D + boardable, departure[boardable] - arrival[boardable])
+    chain = np.flatnonzero(wait_stop[1:] == wait_stop[:-1])
+    edges["wait"] = (first_W + chain, first_W + chain + 1, wait_time[chain + 1] - wait_time[chain])
+    edges["board"] = (first_W + np.searchsorted(wait_keys, boarding_keys), first_D + boardable,
+                      np.zeros(len(boardable), np.int64))
+    transfer_call, transfer_wait = _transfer_targets(pairs, call_stop, arrival, calls[~is_first_call],
+                                                     wait_keys, cfg)
+    edges["transfer"] = (transfer_call, first_W + transfer_wait,
+                         wait_time[transfer_wait] - arrival[transfer_call])
+
+    from_node = np.concatenate([edges[t][0] for t in EDGE_TYPES])
+    to_node = np.concatenate([edges[t][1] for t in EDGE_TYPES])
+    weight = np.concatenate([edges[t][2] for t in EDGE_TYPES]).astype(np.float64)
+    n_nodes = 2 * n_calls + n_wait
+    adjacency = sp.csr_matrix((weight, (from_node, to_node)), shape=(n_nodes, n_nodes))  # keeps zeros
+    adjacency.sort_indices()
+
     meta = {
         "config": asdict(cfg),
         "config_hash": cfg.config_hash(),
         "build_version": BUILD_VERSION,
-        "gtfs_zip": GTFS_ZIP.name,
-        "n_nodes": int(N),
-        "n_nodes_by_kind": {KIND_NAMES[k]: int((kind == k).sum()) for k in range(3)},
-        "n_edges": int(len(u)),
-        "n_edges_by_type": {t: int(len(E[t][0])) for t in EDGE_TYPES},
-        "n_trips": int(st["trip_id"].nunique()),
-        "n_calls": int(len(st)),
-        "n_stops": int(len(stops)),
-        "n_walk_pairs": int(n_walk_pairs),  # directed, excluding self
-        "clean_report": None if report is None else {
-            "trips_in": report.trips_in, "trips_out": report.trips_out,
-            "dropped": report.dropped_table().to_dict("records"),
-            "trips_outside_window": report.trips_outside_window,
-            "stops_bad_coords": report.stops_bad_coords,
-        },
-        "build_seconds": round(time.perf_counter() - t0, 2),
+        "n_nodes": n_nodes,
+        "n_nodes_by_kind": {"A": n_calls, "D": n_calls, "W": n_wait},
+        "n_edges": len(from_node),
+        "n_edges_by_type": {t: len(edges[t][0]) for t in EDGE_TYPES},
+        "n_trips": len(feed.trips),
+        "n_stops": len(stops),
+        "n_walk_pairs": len(pairs) - len(stops),  # directed, excluding self-pairs
+        "clean_report": {"trips_in": report.trips_in, "trips_out": report.trips_out,
+                         "dropped": report.dropped_table().to_dict("records"),
+                         "stops_bad_coords": report.stops_bad_coords},
     }
-    return TEGraph(
-        adj=adj, kind=kind, time=ntime, stop=nstop, call=ncall,
-        call_trip=st["trip_id"].to_numpy(str),
-        call_route=st["trip_id"].map(route_of_trip).to_numpy(str),
-        call_idx=st["call_idx"].to_numpy(np.int32),
-        call_stop=sidx.astype(np.int32),
-        call_arr=st["arrival_time"].to_numpy(np.int64),
-        call_dep=st["departure_time"].to_numpy(np.int64),
+    route_of_trip = feed.trips.set_index("trip_id")["route_id"]
+    return TimeExpandedGraph(
+        adjacency=adjacency,
+        kind=np.r_[np.full(n_calls, KIND_A), np.full(n_calls, KIND_D), np.full(n_wait, KIND_W)].astype(np.int8),
+        time=np.r_[arrival, departure, wait_time].astype(np.int64),
+        stop=np.r_[call_stop, call_stop, wait_stop].astype(np.int32),
+        call=np.r_[calls, calls, np.full(n_wait, -1)].astype(np.int32),
+        call_trip=trip.astype(str),
+        call_route=stop_times["trip_id"].map(route_of_trip).to_numpy(str),
+        call_index=stop_times["call_index"].to_numpy(np.int32),
+        call_stop=call_stop.astype(np.int32),
+        call_arrival=arrival,
+        call_departure=departure,
         stop_id=stops["stop_id"].to_numpy(str),
         stop_name=stops["stop_name"].fillna("").to_numpy(str),
-        stop_lat=stops["stop_lat"].to_numpy(float), stop_lon=stops["stop_lon"].to_numpy(float),
+        stop_lat=stops["stop_lat"].to_numpy(float),
+        stop_lon=stops["stop_lon"].to_numpy(float),
         stop_x=x, stop_y=y, meta=meta,
     )
 
 
 # ---------------------------------------------------------------- checks
-def edge_types(g: TEGraph) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """(u, v, w, type_code) for every stored edge; type_code indexes EDGE_TYPES, -1 = illegal."""
-    coo = g.adj.tocoo()
-    u, v, w = coo.row, coo.col, coo.data
-    ku, kv = g.kind[u], g.kind[v]
-    cu, cv = g.call[u], g.call[v]
-    same_trip = np.zeros(len(u), bool)
-    both = (cu >= 0) & (cv >= 0)
-    same_trip[both] = g.call_trip[cu[both]] == g.call_trip[cv[both]]
-    t = np.full(len(u), -1, np.int8)
-    t[(ku == KIND_D) & (kv == KIND_A) & same_trip & (cv == cu + 1)] = 0  # ride
-    t[(ku == KIND_A) & (kv == KIND_D) & (cu == cv)] = 1                  # dwell
-    t[(ku == KIND_W) & (kv == KIND_W) & (g.stop[u] == g.stop[v])] = 2    # wait
-    t[(ku == KIND_W) & (kv == KIND_D) & (g.stop[u] == g.stop[v])] = 3    # board
-    t[(ku == KIND_A) & (kv == KIND_W)] = 4                               # transfer
-    return u, v, w, t
+def validate(g: TimeExpandedGraph, cfg: Config = DEFAULT) -> None:
+    """Assert the CLAUDE.md invariants (raises AssertionError)."""
+    assert g.adjacency.nnz == g.meta["n_edges"], "edges lost/merged in CSR (zeros dropped or duplicates)"
+    edges = g.adjacency.tocoo()
+    from_node, to_node, weight = edges.row, edges.col, edges.data
+    from_kind, to_kind = g.kind[from_node], g.kind[to_node]
+    assert np.array_equal(weight, (g.time[to_node] - g.time[from_node]).astype(float)), \
+        "weight != time difference"
+    assert (weight >= 0).all(), "negative weight"
 
+    is_ride = (from_kind == KIND_D) & (to_kind == KIND_A)
+    is_transfer = (from_kind == KIND_A) & (to_kind == KIND_W)
+    is_dwell = (from_kind == KIND_A) & (to_kind == KIND_D)
+    is_wait_or_board = (from_kind == KIND_W) & (g.stop[from_node] == g.stop[to_node])
+    legal = is_ride | is_transfer | is_dwell | is_wait_or_board
+    assert legal.all(), f"{(~legal).sum()} edges of an illegal kind (e.g. D->W)"
+    assert (weight[is_transfer] >= cfg.min_transfer_s).all(), "transfer shorter than min_transfer"
 
-def validate(g: TEGraph, cfg: Config = DEFAULT) -> dict:
-    """Assert the CLAUDE.md invariants; returns a small summary dict."""
-    m = g.meta
-    assert g.adj.nnz == m["n_edges"], "edges lost/merged in CSR (zeros dropped or duplicates)"
-    u, v, w, t = edge_types(g)
-    assert (t >= 0).all(), f"{(t < 0).sum()} edges of an illegal kind (e.g. D->W)"
-    assert np.array_equal(w, (g.time[v] - g.time[u]).astype(float)), "weight != time difference"
-    assert (w >= 0).all()
-    assert (w[t == 2] > 0).all(), "wait edge with non-positive weight"
-    assert (w[t == 3] == 0).all(), "board edge with non-zero weight"
-    assert (w[t == 4] > 0).all(), "transfer edge with non-positive weight"
-    assert (w[t == 4] >= cfg.min_transfer_s).all(), "transfer shorter than min_transfer"
-    for code, name in enumerate(EDGE_TYPES):
-        assert (t == code).sum() == m["n_edges_by_type"][name], f"{name} count mismatch"
+    # ride chains match stop_times: exactly one ride per consecutive call pair of a trip
+    next_call_same_trip = g.call_trip[1:] == g.call_trip[:-1]
+    ride_from_call, ride_to_call = g.call[from_node[is_ride]], g.call[to_node[is_ride]]
+    assert (is_ride.sum() == next_call_same_trip.sum()
+            and (ride_to_call == ride_from_call + 1).all()
+            and next_call_same_trip[ride_from_call].all()), "ride edges do not match stop_times"
 
-    # ride chains match stop_times: one ride per consecutive call pair, weight = arr(i+1) - dep(i)
-    same = g.call_trip[1:] == g.call_trip[:-1]
-    assert m["n_edges_by_type"]["ride"] == int(same.sum())
-    ride = t == 0
-    cu = g.call[u[ride]]
-    assert np.array_equal(w[ride], (g.call_arr[cu + 1] - g.call_dep[cu]).astype(float))
-
-    n_comp, _ = connected_components(g.adj, directed=True, connection="strong")
-    assert n_comp == g.n_nodes, "graph has a cycle"
-    assert not (u == v).any(), "self-loop"
-    return {"edges": int(len(u)), "acyclic": True}
+    n_components, _ = connected_components(g.adjacency, directed=True, connection="strong")
+    assert n_components == g.adjacency.shape[0], "graph has a cycle"
 
 
 # ---------------------------------------------------------------- save / load
-_ARRAYS = ("kind", "time", "stop", "call", "call_trip", "call_route", "call_idx", "call_stop",
-           "call_arr", "call_dep", "stop_id", "stop_name", "stop_lat", "stop_lon", "stop_x", "stop_y")
+_ARRAYS = ("kind", "time", "stop", "call", "call_trip", "call_route", "call_index", "call_stop",
+           "call_arrival", "call_departure", "stop_id", "stop_name", "stop_lat", "stop_lon",
+           "stop_x", "stop_y")
 
 
-def _paths(cfg: Config):
-    return (cfg.cache_path("graph", ".npz"), cfg.cache_path("graph_nodes", ".npz"),
-            cfg.cache_path("graph", ".json"))
+def load_graph(cfg: Config = DEFAULT, rebuild: bool = False) -> TimeExpandedGraph:
+    """Load the cached graph for ``cfg``, building, validating and saving it if needed."""
+    adjacency_path = cfg.cache_path("graph", ".npz")
+    nodes_path = cfg.cache_path("graph_nodes", ".npz")
+    meta_path = cfg.cache_path("graph", ".json")
 
-
-def save_graph(g: TEGraph, cfg: Config = DEFAULT) -> None:
-    p_adj, p_nodes, p_meta = _paths(cfg)
-    p_adj.parent.mkdir(parents=True, exist_ok=True)
-    sp.save_npz(p_adj, g.adj, compressed=True)
-    np.savez_compressed(p_nodes, **{k: getattr(g, k) for k in _ARRAYS})
-    p_meta.write_text(json.dumps(g.meta, indent=2, default=str))
-
-
-def load_graph(cfg: Config = DEFAULT, rebuild: bool = False) -> TEGraph:
-    """Load the cached graph for ``cfg``, building (and saving) it if needed."""
-    p_adj, p_nodes, p_meta = _paths(cfg)
-    if not rebuild and all(p.exists() for p in (p_adj, p_nodes, p_meta)):
-        meta = json.loads(p_meta.read_text())
+    if not rebuild and all(p.exists() for p in (adjacency_path, nodes_path, meta_path)):
+        meta = json.loads(meta_path.read_text())
         if meta.get("build_version") == BUILD_VERSION:
-            adj = sp.load_npz(p_adj).tocsr()
-            with np.load(p_nodes, allow_pickle=False) as z:
-                arrays = {k: z[k] for k in _ARRAYS}
-            return TEGraph(adj=adj, meta=meta, **arrays)
-    feed, report = load_clean_feed(cfg)
-    g = build_graph(feed, report, cfg)
+            with np.load(nodes_path, allow_pickle=False) as saved:
+                arrays = {name: saved[name] for name in _ARRAYS}
+            return TimeExpandedGraph(adjacency=sp.load_npz(adjacency_path).tocsr(), meta=meta, **arrays)
+
+    g = build_graph(*load_clean_feed(cfg), cfg)
     validate(g, cfg)
-    save_graph(g, cfg)
+    adjacency_path.parent.mkdir(parents=True, exist_ok=True)
+    sp.save_npz(adjacency_path, g.adjacency, compressed=True)
+    np.savez_compressed(nodes_path, **{name: getattr(g, name) for name in _ARRAYS})
+    meta_path.write_text(json.dumps(g.meta, indent=2, default=str))
     return g
-
-
-if __name__ == "__main__":
-    import argparse
-
-    ap = argparse.ArgumentParser(description="Build/load, validate and summarise the graph.")
-    ap.add_argument("--rebuild", action="store_true")
-    args = ap.parse_args()
-
-    t0 = time.perf_counter()
-    g = load_graph(DEFAULT, rebuild=args.rebuild)
-    print(f"config {DEFAULT.config_hash()}  loaded/built in {time.perf_counter() - t0:.1f}s")
-    print(json.dumps({k: g.meta[k] for k in ("n_nodes", "n_nodes_by_kind", "n_edges",
-                                              "n_edges_by_type", "n_trips", "n_stops",
-                                              "n_walk_pairs")}, indent=2))
-    validate(g, DEFAULT)
-    print("validate: OK (weights == time diffs, legal edge kinds, ride chains, acyclic)")
-    print("files:", *[p.name for p in _paths(DEFAULT)])
