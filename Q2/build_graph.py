@@ -149,8 +149,8 @@ def build_graph(feed: Feed, report: CleanReport, cfg: Config = DEFAULT) -> TimeE
     calls = np.arange(n_calls)
     call_stop = pd.Index(stops["stop_id"]).get_indexer(stop_times["stop_id"]).astype(np.int64)
     assert (call_stop >= 0).all(), "stop_times references a stop missing from stops.txt"
-    arrival = stop_times["arrival_time"].to_numpy(np.int64)
-    departure = stop_times["departure_time"].to_numpy(np.int64)
+    arr_times = stop_times["arrival_time"].to_numpy(np.int64)
+    dep_times = stop_times["departure_time"].to_numpy(np.int64)
     trip = stop_times["trip_id"].to_numpy()
     is_last_call = np.r_[trip[1:] != trip[:-1], True]
     is_first_call = np.r_[True, trip[1:] != trip[:-1]]
@@ -159,23 +159,26 @@ def build_graph(feed: Feed, report: CleanReport, cfg: Config = DEFAULT) -> TimeE
 
     # W nodes: distinct (stop, departure time) over boardable calls, sorted by (stop, time)
     boardable = calls[~is_last_call]
-    boarding_keys = stop_time_key(call_stop[boardable], departure[boardable])
+    boarding_keys = stop_time_key(call_stop[boardable], dep_times[boardable])
     wait_keys = np.unique(boarding_keys)
     wait_stop, wait_time = wait_keys // STOP_KEY_SCALE, wait_keys % STOP_KEY_SCALE
     n_wait = len(wait_keys)
     first_D, first_W = n_calls, 2 * n_calls        # node number of the first D and first W
 
     edges = {}                                     # type -> (from node, to node, weight)
-    edges["ride"] = (first_D + boardable, boardable + 1, arrival[boardable + 1] - departure[boardable])
-    edges["dwell"] = (boardable, first_D + boardable, departure[boardable] - arrival[boardable])
+    # departure to arrival
+    edges["ride"] = (first_D + boardable, boardable + 1, arr_times[boardable + 1] - dep_times[boardable])
+    # arrival to departure (same trip)
+    edges["dwell"] = (boardable, first_D + boardable, dep_times[boardable] - arr_times[boardable])
     chain = np.flatnonzero(wait_stop[1:] == wait_stop[:-1])
     edges["wait"] = (first_W + chain, first_W + chain + 1, wait_time[chain + 1] - wait_time[chain])
+    # get on a bus
     edges["board"] = (first_W + np.searchsorted(wait_keys, boarding_keys), first_D + boardable,
                       np.zeros(len(boardable), np.int64))
-    transfer_call, transfer_wait = _transfer_targets(pairs, call_stop, arrival, calls[~is_first_call],
+    transfer_call, transfer_wait = _transfer_targets(pairs, call_stop, arr_times, calls[~is_first_call],
                                                      wait_keys, cfg)
     edges["transfer"] = (transfer_call, first_W + transfer_wait,
-                         wait_time[transfer_wait] - arrival[transfer_call])
+                         wait_time[transfer_wait] - arr_times[transfer_call])
 
     from_node = np.concatenate([edges[t][0] for t in EDGE_TYPES])
     to_node = np.concatenate([edges[t][1] for t in EDGE_TYPES])
@@ -203,15 +206,15 @@ def build_graph(feed: Feed, report: CleanReport, cfg: Config = DEFAULT) -> TimeE
     return TimeExpandedGraph(
         adjacency=adjacency,
         kind=np.r_[np.full(n_calls, KIND_A), np.full(n_calls, KIND_D), np.full(n_wait, KIND_W)].astype(np.int8),
-        time=np.r_[arrival, departure, wait_time].astype(np.int64),
+        time=np.r_[arr_times, dep_times, wait_time].astype(np.int64),
         stop=np.r_[call_stop, call_stop, wait_stop].astype(np.int32),
         call=np.r_[calls, calls, np.full(n_wait, -1)].astype(np.int32),
         call_trip=trip.astype(str),
         call_route=stop_times["trip_id"].map(route_of_trip).to_numpy(str),
         call_index=stop_times["call_index"].to_numpy(np.int32),
         call_stop=call_stop.astype(np.int32),
-        call_arrival=arrival,
-        call_departure=departure,
+        call_arrival=arr_times,
+        call_departure=dep_times,
         stop_id=stops["stop_id"].to_numpy(str),
         stop_name=stops["stop_name"].fillna("").to_numpy(str),
         stop_lat=stops["stop_lat"].to_numpy(float),

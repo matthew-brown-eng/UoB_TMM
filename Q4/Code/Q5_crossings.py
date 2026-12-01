@@ -1,7 +1,7 @@
 import cv2, csv, os, sys
 
-VIDEO = "families"
-# VIDEO = "individuals"
+# VIDEO = "families"
+VIDEO = "individuals"
 LINE = ((650, 138), (646, 540))   # still a placeholder: see below
 
 here = os.path.dirname(os.path.abspath(__file__))

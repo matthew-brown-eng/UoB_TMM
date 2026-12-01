@@ -49,6 +49,7 @@ class CleanReport:
 
 def clean_feed(feed: Feed, cfg: Config = DEFAULT) -> tuple[Feed, CleanReport]:
     report = CleanReport(trips_in=len(feed.trips))
+    # this sorting allows the graph to be built with array arithmetic instead of loops
     stop_times = feed.stop_times.sort_values(["trip_id", "stop_sequence"], kind="stable")
 
     def drop(reason: str, bad_trips) -> pd.DataFrame:
